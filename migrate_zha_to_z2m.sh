@@ -43,6 +43,7 @@ set -e
 # =============================================================================
 
 ZHA_DB_PATH="${ZHA_DB_PATH:-/config/zigbee.db}"
+ZHA_SCHEMA=""
 Z2M_OUTPUT_DIR="${Z2M_OUTPUT_DIR:-/config/zigbee2mqtt}"
 MQTT_SERVER="${MQTT_SERVER:-mqtt://core-mosquitto}"
 MQTT_USER="${MQTT_USER:-}"
@@ -341,6 +342,38 @@ detect_zha_config() {
 }
 
 # =============================================================================
+# Detect ZHA Database Schema Version
+# =============================================================================
+
+# ZHA (zigpy) suffixes every table name with the schema version (e.g.
+# network_backups_v13, network_backups_v16) and bumps it regularly, so the
+# version cannot be hardcoded. Use the highest network_backups_vNN table found.
+detect_zha_schema() {
+    log_info "Detecting ZHA database schema version..."
+    
+    local tables
+    if ! tables=$(sqlite3 "$ZHA_DB_PATH" "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'network_backups_v%';" 2>&1); then
+        log_error "Could not read ZHA database: $tables"
+        log_error "Is $ZHA_DB_PATH a valid SQLite database (and not locked by a running ZHA)?"
+        exit 1
+    fi
+    
+    ZHA_SCHEMA=$(echo "$tables" | sed -n 's/^network_backups_v\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)
+    
+    if [[ -z "$ZHA_SCHEMA" ]]; then
+        log_error "No network_backups_vNN table found in $ZHA_DB_PATH"
+        log_error "Tables found in the database:"
+        sqlite3 "$ZHA_DB_PATH" "SELECT name FROM sqlite_master WHERE type='table';" 2>/dev/null | while read -r table; do
+            log_error "  - $table"
+        done
+        log_error "Is this really a ZHA zigbee.db file?"
+        exit 1
+    fi
+    
+    log_info "Detected ZHA database schema: v$ZHA_SCHEMA"
+}
+
+# =============================================================================
 # Extract ZHA Network Backup
 # =============================================================================
 
@@ -349,7 +382,7 @@ extract_zha_backup() {
     
     # Get the latest network backup from the database
     local backup_json
-    backup_json=$(sqlite3 -json "$ZHA_DB_PATH" "SELECT backup_json FROM network_backups_v13 ORDER BY id DESC LIMIT 1;" 2>/dev/null | jq -r '.[0].backup_json // empty')
+    backup_json=$(sqlite3 -json "$ZHA_DB_PATH" "SELECT backup_json FROM network_backups_v${ZHA_SCHEMA} ORDER BY id DESC LIMIT 1;" | jq -r '.[0].backup_json // empty')
     
     if [[ -z "$backup_json" ]]; then
         log_error "No network backup found in ZHA database"
@@ -423,7 +456,7 @@ extract_devices() {
     log_info "Extracting device information from ZHA database..."
     
     # Python script to extract and convert device information
-    python3 << 'PYTHON_SCRIPT' - "$ZHA_DB_PATH" "$Z2M_OUTPUT_DIR"
+    python3 << 'PYTHON_SCRIPT' - "$ZHA_DB_PATH" "$Z2M_OUTPUT_DIR" "$ZHA_SCHEMA"
 import sqlite3
 import json
 import sys
@@ -433,6 +466,7 @@ from datetime import datetime
 
 zha_db_path = sys.argv[1]
 output_dir = sys.argv[2]
+v = sys.argv[3]  # ZHA database schema version, e.g. "16"
 
 def ieee_zha_to_z2m(ieee_str):
     """Convert ZHA IEEE format (00:11:22:33:44:55:66:77) to Z2M format (0x0011223344556677)"""
@@ -475,7 +509,7 @@ cursor = conn.cursor()
 devices = []
 coordinator_ieee = None
 
-cursor.execute("""
+cursor.execute(f"""
     SELECT 
         d.ieee,
         d.nwk,
@@ -483,8 +517,8 @@ cursor.execute("""
         d.last_seen,
         nd.logical_type,
         nd.manufacturer_code
-    FROM devices_v13 d
-    LEFT JOIN node_descriptors_v13 nd ON d.ieee = nd.ieee
+    FROM devices_v{v} d
+    LEFT JOIN node_descriptors_v{v} nd ON d.ieee = nd.ieee
 """)
 
 for row in cursor.fetchall():
@@ -511,9 +545,9 @@ for row in cursor.fetchall():
     }
     
     # Get endpoints
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT endpoint_id, profile_id, device_type, status
-        FROM endpoints_v13
+        FROM endpoints_v{v}
         WHERE ieee = ?
     """, (ieee,))
     
@@ -532,9 +566,9 @@ for row in cursor.fetchall():
         }
     
     # Get clusters
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT endpoint_id, cluster_type, cluster_id
-        FROM clusters_v13
+        FROM clusters_v{v}
         WHERE ieee = ?
     """, (ieee,))
     
@@ -547,9 +581,9 @@ for row in cursor.fetchall():
                 device['endpoints'][ep_id]['outClusterList'].append(cl_row['cluster_id'])
     
     # Get cached attributes (manufacturer, model)
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT endpoint_id, cluster_id, attr_id, value
-        FROM attributes_cache_v13
+        FROM attributes_cache_v{v}
         WHERE ieee = ? AND cluster_id = 0 AND attr_id IN (4, 5)
     """, (ieee,))
     
@@ -565,7 +599,7 @@ for row in cursor.fetchall():
 
 # Get groups
 groups = []
-cursor.execute("SELECT group_id, name FROM groups_v13")
+cursor.execute(f"SELECT group_id, name FROM groups_v{v}")
 for row in cursor.fetchall():
     group = {
         'groupID': row['group_id'],
@@ -573,9 +607,9 @@ for row in cursor.fetchall():
         'members': []
     }
     
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT ieee, endpoint_id 
-        FROM group_members_v13 
+        FROM group_members_v{v} 
         WHERE group_id = ?
     """, (row['group_id'],))
     
@@ -1758,6 +1792,8 @@ main() {
     check_dependencies
     
     detect_zha_config
+    
+    detect_zha_schema
     
     extract_zha_backup
     

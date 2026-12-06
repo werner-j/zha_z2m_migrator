@@ -11,6 +11,7 @@ This script extracts network credentials, device information, and group configur
 Both ZHA (zigpy) and Zigbee2MQTT (zigbee-herdsman) support the **open-coordinator-backup** format. This script:
 
 1. Extracts the network backup from ZHA's `zigbee.db` SQLite database
+   (the database schema version, e.g. `v13` or `v16`, is detected automatically)
 2. Converts device and group information to Z2M format
 3. Generates all required Z2M configuration files
 4. Preserves network credentials (network key, PAN ID, channel, frame counters)
@@ -175,6 +176,10 @@ If using the Zigbee2MQTT Home Assistant integration:
 3. Devices should appear automatically via MQTT discovery
 
 ## Troubleshooting
+
+### "No network_backups_vNN table found"
+
+ZHA suffixes every table of `zigbee.db` with a schema version (`network_backups_v13`, `network_backups_v16`, ...) and the script detects it automatically. This error means the file does not contain any `network_backups_vNN` table: the script lists the tables it found. Check that `--zha-db` points to ZHA's `zigbee.db` (not another database) and that ZHA has been running at least once with this file.
 
 ### "BACKUP is not for EmberZNet stack"
 
