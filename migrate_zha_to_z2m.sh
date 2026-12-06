@@ -466,6 +466,27 @@ def safe_unpickle(data):
     except:
         return None
 
+def decode_attribute_value(data):
+    """Decode a cached ZHA attribute value (e.g. manufacturer or model name).
+
+    Recent zigpy versions (database schema v14 and later at least) store the
+    value as plain TEXT/BLOB; older ones may have stored a pickle. Return None
+    if the value is missing or cannot be decoded.
+    """
+    if data is None:
+        return None
+    if isinstance(data, str):
+        return data.strip('\x00').strip() or None
+    if isinstance(data, (bytes, bytearray)):
+        data = bytes(data)
+        if data[:1] == b'\x80':  # pickle protocol marker (legacy format)
+            return safe_unpickle(data)
+        try:
+            return data.decode('utf-8').strip('\x00').strip() or None
+        except UnicodeDecodeError:
+            return None
+    return data  # already a number
+
 # Connect to ZHA database
 conn = sqlite3.connect(zha_db_path)
 conn.row_factory = sqlite3.Row
@@ -554,7 +575,7 @@ for row in cursor.fetchall():
     """, (ieee,))
     
     for attr_row in cursor.fetchall():
-        value = safe_unpickle(attr_row['value'])
+        value = decode_attribute_value(attr_row['value'])
         if value is not None:
             if attr_row['attr_id'] == 4:  # Manufacturer
                 device['manufacturer'] = str(value) if value else None
