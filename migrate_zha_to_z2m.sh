@@ -1379,6 +1379,11 @@ for device in devices:
     
     devices_yaml_lines.append("")
 
+# A YAML file containing only comments parses as null, which Zigbee2MQTT
+# rejects as invalid: write an empty mapping when there is nothing to list
+if not devices:
+    devices_yaml_lines.append("{}")
+
 # Write devices.yaml
 with open(os.path.join(output_dir, 'devices.yaml'), 'w') as f:
     f.write('\n'.join(devices_yaml_lines))
@@ -1399,6 +1404,10 @@ for group in groups:
     groups_yaml_lines.append(f"'{group_id}':")
     groups_yaml_lines.append(f"  friendly_name: {friendly_name}")
     groups_yaml_lines.append("")
+
+# Same as above: avoid a comment-only (null) groups.yaml
+if not groups:
+    groups_yaml_lines.append("{}")
 
 # Write groups.yaml
 with open(os.path.join(output_dir, 'groups.yaml'), 'w') as f:
